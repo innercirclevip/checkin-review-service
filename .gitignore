@@ -1,0 +1,20 @@
+Local secrets and environment files
+
+.env
+.Env
+*.env
+
+Local SQLite database and temporary files
+
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+Python bytecode and virtual environments
+
+pycache/
+*.py[cod]
+*$py.class
+.venv/
+venv/
