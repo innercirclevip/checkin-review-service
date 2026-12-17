@@ -2,6 +2,7 @@
 Complete Check-In Review Service (FastAPI + SQLite)
 Endpoints:
   - GET    /                          Service health and endpoint directory
+  - GET    /health                    Readiness probe confirming SQLite connectivity
   - GET    /admin                     Admin dashboard table for all tickets
   - GET    /checkin-page?token=...    Client-facing security & GPS check page
   - GET    /verify?token=...          Verify signed link token and inspect current status
@@ -58,32 +59,35 @@ def get_db_connection() -> sqlite3.Connection:
 
 def init_db() -> None:
     """Create the checkin_records table and add reviewer columns if missing."""
-    with get_db_connection() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS checkin_records (
-                ticket_id TEXT PRIMARY KEY,
-                status TEXT NOT NULL,
-                reason TEXT NOT NULL,
-                message TEXT NOT NULL,
-                latitude REAL,
-                longitude REAL,
-                updated_at TEXT NOT NULL,
-                reviewer_note TEXT,
-                reviewed_at TEXT
+    try:
+        with get_db_connection() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS checkin_records (
+                    ticket_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    latitude REAL,
+                    longitude REAL,
+                    updated_at TEXT NOT NULL,
+                    reviewer_note TEXT,
+                    reviewed_at TEXT
+                )
+                """
             )
-            """
-        )
-        # Ensure existing local databases gain the new reviewer columns safely
-        existing_cols = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(checkin_records)").fetchall()
-        }
-        if "reviewer_note" not in existing_cols:
-            conn.execute("ALTER TABLE checkin_records ADD COLUMN reviewer_note TEXT")
-        if "reviewed_at" not in existing_cols:
-            conn.execute("ALTER TABLE checkin_records ADD COLUMN reviewed_at TEXT")
-        conn.commit()
+            # Ensure existing local databases gain the new reviewer columns safely
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(checkin_records)").fetchall()
+            }
+            if "reviewer_note" not in existing_cols:
+                conn.execute("ALTER TABLE checkin_records ADD COLUMN reviewer_note TEXT")
+            if "reviewed_at" not in existing_cols:
+                conn.execute("ALTER TABLE checkin_records ADD COLUMN reviewed_at TEXT")
+            conn.commit()
+    except sqlite3.Error as exc:
+        raise RuntimeError(f"Failed to initialize SQLite database: {exc}") from exc
 
 
 def get_checkin_record(ticket_id: str) -> dict | None:
@@ -216,6 +220,15 @@ def decode_token(token: str) -> dict:
         raise HTTPException(status_code=400, detail="Token expired")
     except BadSignature:
         raise HTTPException(status_code=400, detail="Invalid token")
+
+
+def extract_token_fields(payload: dict) -> tuple[str, str]:
+    """Support both full keys (ticket_id/service_zone) and compact keys (t/z)."""
+    ticket_id = payload.get("ticket_id") or payload.get("t")
+    service_zone = payload.get("service_zone") or payload.get("z") or "Unknown Zone"
+    if not ticket_id:
+        raise HTTPException(status_code=400, detail="Token missing ticket reference")
+    return ticket_id, service_zone
 
 
 def validate_coordinates(latitude: float, longitude: float) -> None:
@@ -521,13 +534,17 @@ def admin_dashboard():
     return HTMLResponse(content=html)
 
 
+@app.get("/c", response_class=HTMLResponse)
+def short_checkin_page(t: str):
+    """Short alias for /checkin-page so live links are much shorter."""
+    return checkin_page(token=t)
+
+
 @app.get("/checkin-page", response_class=HTMLResponse)
 def checkin_page(token: str):
     """Serve a modern security-check page that verifies human intent and requests GPS consent."""
-    # Validate the token upfront so invalid or expired links fail cleanly
     payload = decode_token(token)
-    ticket_id = payload["ticket_id"]
-    service_zone = payload.get("service_zone", "Unknown Zone")
+    ticket_id, service_zone = extract_token_fields(payload)
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -539,7 +556,6 @@ def checkin_page(token: str):
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     :root {{
       --bg-top: #0b1120;
-      --bg-bottom: #111827;
       --surface: #ffffff;
       --surface-subtle: #f8fafc;
       --ink: #0f172a;
@@ -834,7 +850,8 @@ def checkin_page(token: str):
     const verifyBtn = document.getElementById("verifyBtn");
     const helperNote = document.getElementById("helperNote");
     const resultBox = document.getElementById("resultBox");
-    const token = new URLSearchParams(window.location.search).get("token");
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("token") || params.get("t");
 
     let humanVerified = false;
     let checkingHuman = false;
@@ -919,7 +936,7 @@ def checkin_page(token: str):
 def verify_checkin(token: str, request: Request):
     """Validate a signed link token and return expected vs. observed context."""
     payload = decode_token(token)
-    ticket_id = payload["ticket_id"]
+    ticket_id, service_zone = extract_token_fields(payload)
     client_ip = request.client.host if request.client else "unknown"
 
     record = get_checkin_record(ticket_id)
@@ -936,7 +953,7 @@ def verify_checkin(token: str, request: Request):
         "ticket_id": ticket_id,
         "status": current_status,
         "gps_status": gps_status,
-        "expected": {"service_zone": payload.get("service_zone", "unknown")},
+        "expected": {"service_zone": service_zone},
         "observed": {
             "clicked_at": datetime.now(timezone.utc).isoformat(),
             "ip_address": client_ip,
@@ -997,7 +1014,7 @@ def get_checkins(status: str | None = None, limit: int = 50):
 def handle_location_status(body: LocationStatusRequest):
     """Record a browser geolocation outcome (verified coordinates or locked error)."""
     payload = decode_token(body.token)
-    ticket_id = payload["ticket_id"]
+    ticket_id, _ = extract_token_fields(payload)
     existing = get_checkin_record(ticket_id)
 
     # Prevent overwriting a ticket that was locked after a location failure

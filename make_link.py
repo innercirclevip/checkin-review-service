@@ -16,7 +16,7 @@ ticket_id = sys.argv[1] if len(sys.argv) > 1 else "T1"
 service_zone = sys.argv[2] if len(sys.argv) > 2 else "Abuja, NG"
 
 token = URLSafeTimedSerializer(SECRET_KEY, salt="checkin-link").dumps(
-    {"t": ticket_id, "z": service_zone}
+    {"ticket_id": ticket_id, "service_zone": service_zone}
 )
 
 print(f"{BASE_URL}/checkin-page?token={token}")
