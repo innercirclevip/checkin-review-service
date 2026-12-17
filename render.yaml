@@ -1,0 +1,29 @@
+services:
+
+type: web
+name: checkin-review-service
+runtime: python
+plan: starter
+buildCommand: pip install -r requirements.txt
+startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+healthCheckPath: /health
+envVars:
+
+key: PYTHON_VERSION
+value: 3.12.0
+
+key: APP_ENV
+value: production
+
+key: TOKEN_SECRET
+generateValue: true
+
+key: TOKEN_MAX_AGE_SECONDS
+value: "3600"
+
+key: CHECKIN_DB_PATH
+value: /data/checkin_reviews.db
+disk:
+name: checkin-data
+mountPath: /data
+sizeGB: 1
