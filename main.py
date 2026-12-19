@@ -58,7 +58,7 @@ def get_db_connection() -> sqlite3.Connection:
 
 
 def init_db() -> None:
-    """Create the checkin_records table and add reviewer columns if missing."""
+    """Create the checkin_records table and add reviewer/network columns if missing."""
     try:
         with get_db_connection() as conn:
             conn.execute(
@@ -70,13 +70,15 @@ def init_db() -> None:
                     message TEXT NOT NULL,
                     latitude REAL,
                     longitude REAL,
+                    ip_address TEXT,
+                    ip_location TEXT,
                     updated_at TEXT NOT NULL,
                     reviewer_note TEXT,
                     reviewed_at TEXT
                 )
                 """
             )
-            # Ensure existing local databases gain the new reviewer columns safely
+            # Ensure existing local databases gain the new columns safely
             existing_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(checkin_records)").fetchall()
@@ -85,6 +87,10 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE checkin_records ADD COLUMN reviewer_note TEXT")
             if "reviewed_at" not in existing_cols:
                 conn.execute("ALTER TABLE checkin_records ADD COLUMN reviewed_at TEXT")
+            if "ip_address" not in existing_cols:
+                conn.execute("ALTER TABLE checkin_records ADD COLUMN ip_address TEXT")
+            if "ip_location" not in existing_cols:
+                conn.execute("ALTER TABLE checkin_records ADD COLUMN ip_location TEXT")
             conn.commit()
     except sqlite3.Error as exc:
         raise RuntimeError(f"Failed to initialize SQLite database: {exc}") from exc
@@ -129,6 +135,8 @@ def save_checkin_record(
     record: dict,
     latitude: float | None = None,
     longitude: float | None = None,
+    ip_address: str | None = None,
+    ip_location: str | None = None,
 ) -> None:
     """Insert or update a check-in record in SQLite."""
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -136,15 +144,17 @@ def save_checkin_record(
         conn.execute(
             """
             INSERT INTO checkin_records (
-                ticket_id, status, reason, message, latitude, longitude, updated_at
+                ticket_id, status, reason, message, latitude, longitude, ip_address, ip_location, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(ticket_id) DO UPDATE SET
                 status = excluded.status,
                 reason = excluded.reason,
                 message = excluded.message,
                 latitude = excluded.latitude,
                 longitude = excluded.longitude,
+                ip_address = excluded.ip_address,
+                ip_location = excluded.ip_location,
                 updated_at = excluded.updated_at
             """,
             (
@@ -154,6 +164,8 @@ def save_checkin_record(
                 record["message"],
                 latitude,
                 longitude,
+                ip_address,
+                ip_location,
                 now_iso,
             ),
         )
@@ -299,10 +311,7 @@ def admin_dashboard():
       min-height: 100vh;
       padding: 24px 16px;
     }
-    .container {
-      max-width: 1120px;
-      margin: 0 auto;
-    }
+    .container { max-width: 1120px; margin: 0 auto; }
     .header {
       display: flex;
       flex-wrap: wrap;
@@ -311,22 +320,9 @@ def admin_dashboard():
       gap: 12px;
       margin-bottom: 18px;
     }
-    .title {
-      font-size: 22px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-    }
-    .subtitle {
-      font-size: 13px;
-      color: var(--muted);
-      margin-top: 2px;
-    }
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
+    .title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+    .subtitle { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     select, button {
       font-family: inherit;
       font-size: 13px;
@@ -361,15 +357,8 @@ def admin_dashboard():
       font-size: 12px;
       color: var(--muted);
     }
-    .table-wrap {
-      width: 100%;
-      overflow-x: auto;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      min-width: 760px;
-    }
+    .table-wrap { width: 100%; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 760px; }
     th, td {
       padding: 12px 16px;
       text-align: left;
@@ -402,18 +391,29 @@ def admin_dashboard():
     .badge.ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
     .badge.warn { background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
     .badge.err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
-    .map-link {
-      color: var(--accent);
-      text-decoration: none;
-      font-weight: 600;
-      font-size: 12px;
-    }
+    .map-link { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 12px; }
     .map-link:hover { text-decoration: underline; }
-    .empty {
-      text-align: center;
-      padding: 36px 16px;
+    .empty { text-align: center; padding: 36px 16px; color: var(--muted); font-size: 13px; }
+    .toggle-group {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--surface);
+    }
+    .toggle-btn {
+      border: none;
+      border-radius: 0;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 600;
       color: var(--muted);
-      font-size: 13px;
+      background: transparent;
+      cursor: pointer;
+    }
+    .toggle-btn.active {
+      background: var(--accent);
+      color: #ffffff;
     }
   </style>
 </head>
@@ -422,9 +422,13 @@ def admin_dashboard():
     <div class="header">
       <div>
         <h1 class="title">Check-In Admin Dashboard</h1>
-        <p class="subtitle">Live view of all tickets, statuses, and captured GPS coordinates from SQLite.</p>
+        <p class="subtitle">Live view of all tickets, statuses, and captured GPS or Network/IP locations from SQLite.</p>
       </div>
       <div class="controls">
+        <div class="toggle-group" role="group" aria-label="Location Source">
+          <button id="modeGps" type="button" class="toggle-btn active">GPS (Exact)</button>
+          <button id="modeIp" type="button" class="toggle-btn">Network / IP</button>
+        </div>
         <select id="statusFilter" aria-label="Filter by status">
           <option value="">All statuses</option>
           <option value="location_verified">location_verified</option>
@@ -449,7 +453,7 @@ def admin_dashboard():
             <tr>
               <th>Ticket ID</th>
               <th>Status</th>
-              <th>Coordinates</th>
+              <th id="locColHeader">Coordinates (GPS)</th>
               <th>Message / Note</th>
               <th>Updated (UTC)</th>
             </tr>
@@ -468,6 +472,12 @@ def admin_dashboard():
     const ticketsBody = document.getElementById("ticketsBody");
     const countLabel = document.getElementById("countLabel");
     const updatedLabel = document.getElementById("updatedLabel");
+    const modeGpsBtn = document.getElementById("modeGps");
+    const modeIpBtn = document.getElementById("modeIp");
+    const locColHeader = document.getElementById("locColHeader");
+
+    let locationMode = "gps";
+    let lastItems = [];
 
     function badgeClass(status) {
       if (status === "location_verified" || status === "approved") return "ok";
@@ -483,47 +493,73 @@ def admin_dashboard():
         .replace(/"/g, "&quot;");
     }
 
+    function renderTickets() {
+      locColHeader.textContent = locationMode === "gps" ? "Coordinates (GPS)" : "Network / IP Location";
+      if (lastItems.length === 0) {
+        ticketsBody.innerHTML = '<tr><td colspan="5" class="empty">No tickets found for this filter.</td></tr>';
+        return;
+      }
+
+      ticketsBody.innerHTML = lastItems.map((row) => {
+        let locHtml = `<span style="color:#94a3b8;">Not captured</span>`;
+        if (locationMode === "gps") {
+          const hasCoords = row.latitude !== null && row.longitude !== null;
+          if (hasCoords) {
+            locHtml = `<div class="mono">${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}</div>
+                       <a class="map-link" href="https://www.google.com/maps?q=${row.latitude},${row.longitude}" target="_blank" rel="noopener">Open in Maps &rarr;</a>`;
+          }
+        } else {
+          if (row.ip_address || row.ip_location) {
+            locHtml = `<div class="mono">${escapeHtml(row.ip_address || "Unknown IP")}</div>
+                       <div style="font-size:12px;color:#64748b;">${escapeHtml(row.ip_location || "Server/Network")}</div>`;
+          }
+        }
+
+        const noteHtml = row.reviewer_note
+          ? `<div><strong>Note:</strong> ${escapeHtml(row.reviewer_note)}</div>`
+          : `<div>${escapeHtml(row.message)}</div>`;
+
+        return `
+          <tr>
+            <td class="mono" style="font-weight:700;">${escapeHtml(row.ticket_id)}</td>
+            <td><span class="badge ${badgeClass(row.status)}">${escapeHtml(row.status)}</span></td>
+            <td>${locHtml}</td>
+            <td>${noteHtml}</td>
+            <td class="mono" style="color:#64748b;">${escapeHtml((row.updated_at || "").replace("T", " ").slice(0, 19))}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
     async function loadTickets() {
       const status = statusFilter.value;
       const url = status ? `/checkins?status=${encodeURIComponent(status)}` : "/checkins";
       try {
         const res = await fetch(url);
         const data = await res.json();
-        const items = data.items || [];
-        countLabel.textContent = `Showing ${items.length} ticket(s)`;
+        lastItems = data.items || [];
+        countLabel.textContent = `Showing ${lastItems.length} ticket(s)`;
         updatedLabel.textContent = `Refreshed: ${new Date().toLocaleTimeString()}`;
-
-        if (items.length === 0) {
-          ticketsBody.innerHTML = '<tr><td colspan="5" class="empty">No tickets found for this filter.</td></tr>';
-          return;
-        }
-
-        ticketsBody.innerHTML = items.map((row) => {
-          const hasCoords = row.latitude !== null && row.longitude !== null;
-          const coordsHtml = hasCoords
-            ? `<div class="mono">${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}</div>
-               <a class="map-link" href="https://www.google.com/maps?q=${row.latitude},${row.longitude}" target="_blank" rel="noopener">Open in Maps &rarr;</a>`
-            : `<span style="color:#94a3b8;">Not captured</span>`;
-
-          const noteHtml = row.reviewer_note
-            ? `<div><strong>Note:</strong> ${escapeHtml(row.reviewer_note)}</div>`
-            : `<div>${escapeHtml(row.message)}</div>`;
-
-          return `
-            <tr>
-              <td class="mono" style="font-weight:700;">${escapeHtml(row.ticket_id)}</td>
-              <td><span class="badge ${badgeClass(row.status)}">${escapeHtml(row.status)}</span></td>
-              <td>${coordsHtml}</td>
-              <td>${noteHtml}</td>
-              <td class="mono" style="color:#64748b;">${escapeHtml((row.updated_at || "").replace("T", " ").slice(0, 19))}</td>
-            </tr>
-          `;
-        }).join("");
+        renderTickets();
       } catch (err) {
         countLabel.textContent = "Failed to load tickets";
         ticketsBody.innerHTML = '<tr><td colspan="5" class="empty">Could not reach /checkins. Make sure Uvicorn is running.</td></tr>';
       }
     }
+
+    modeGpsBtn.addEventListener("click", () => {
+      locationMode = "gps";
+      modeGpsBtn.classList.add("active");
+      modeIpBtn.classList.remove("active");
+      renderTickets();
+    });
+
+    modeIpBtn.addEventListener("click", () => {
+      locationMode = "ip";
+      modeIpBtn.classList.add("active");
+      modeGpsBtn.classList.remove("active");
+      renderTickets();
+    });
 
     statusFilter.addEventListener("change", loadTickets);
     refreshBtn.addEventListener("click", loadTickets);
@@ -1011,11 +1047,20 @@ def get_checkins(status: str | None = None, limit: int = 50):
 
 
 @app.post("/checkin/location-status")
-def handle_location_status(body: LocationStatusRequest):
+def handle_location_status(body: LocationStatusRequest, request: Request):
     """Record a browser geolocation outcome (verified coordinates or locked error)."""
     payload = decode_token(body.token)
     ticket_id, _ = extract_token_fields(payload)
     existing = get_checkin_record(ticket_id)
+
+    # Extract client IP address (respecting Render/proxy headers)
+    forwarded_for = request.headers.get("x-forwarded-for")
+    client_ip = (
+        forwarded_for.split(",")[0].strip()
+        if forwarded_for
+        else (request.client.host if request.client else "unknown")
+    )
+    ip_location = f"Network IP ({client_ip})" if client_ip != "unknown" else "Unknown network"
 
     # Prevent overwriting a ticket that was locked after a location failure
     if existing and existing["status"] in LOCKED_STATUSES:
@@ -1034,7 +1079,7 @@ def handle_location_status(body: LocationStatusRequest):
             "reason": "user_blocked_browser_prompt",
             "message": "Turn on location service to continue and try again.",
         }
-        save_checkin_record(result)
+        save_checkin_record(result, ip_address=client_ip, ip_location=ip_location)
         return result
 
     # Device location service turned off / unavailable
@@ -1045,7 +1090,7 @@ def handle_location_status(body: LocationStatusRequest):
             "reason": "device_location_unavailable",
             "message": "Open your settings and turn on location service if it's not turned on and try again.",
         }
-        save_checkin_record(result)
+        save_checkin_record(result, ip_address=client_ip, ip_location=ip_location)
         return result
 
     # Valid GPS coordinates supplied
@@ -1057,7 +1102,13 @@ def handle_location_status(body: LocationStatusRequest):
             "reason": "coordinates_captured",
             "message": "Location service accepted.",
         }
-        save_checkin_record(result, latitude=body.latitude, longitude=body.longitude)
+        save_checkin_record(
+            result,
+            latitude=body.latitude,
+            longitude=body.longitude,
+            ip_address=client_ip,
+            ip_location=ip_location,
+        )
         return result
 
     raise HTTPException(status_code=400, detail="Missing location data or error code")
