@@ -1,9 +1,6 @@
-fastapi
-
-uvicorn[standard]
-
-httpx
-
-itsdangerous
-
-pydantic
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+itsdangerous>=2.2.0
+python-dotenv>=1.0.1
+pydantic>=2.7.0
+httpx>=0.27.0
