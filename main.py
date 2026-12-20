@@ -167,6 +167,8 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE checkin_records ADD COLUMN ip_address TEXT")
             if "ip_location" not in existing_cols:
                 conn.execute("ALTER TABLE checkin_records ADD COLUMN ip_location TEXT")
+            if "accuracy_meters" not in existing_cols:
+                conn.execute("ALTER TABLE checkin_records ADD COLUMN accuracy_meters REAL")
             conn.commit()
     except sqlite3.Error as exc:
         raise RuntimeError(f"Failed to initialize SQLite database: {exc}") from exc
@@ -211,6 +213,7 @@ def save_checkin_record(
     record: dict,
     latitude: float | None = None,
     longitude: float | None = None,
+    accuracy_meters: float | None = None,
     ip_address: str | None = None,
     ip_location: str | None = None,
 ) -> None:
@@ -220,15 +223,16 @@ def save_checkin_record(
         conn.execute(
             """
             INSERT INTO checkin_records (
-                ticket_id, status, reason, message, latitude, longitude, ip_address, ip_location, updated_at
+                ticket_id, status, reason, message, latitude, longitude, accuracy_meters, ip_address, ip_location, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(ticket_id) DO UPDATE SET
                 status = excluded.status,
                 reason = excluded.reason,
                 message = excluded.message,
                 latitude = excluded.latitude,
                 longitude = excluded.longitude,
+                accuracy_meters = excluded.accuracy_meters,
                 ip_address = excluded.ip_address,
                 ip_location = excluded.ip_location,
                 updated_at = excluded.updated_at
@@ -240,6 +244,7 @@ def save_checkin_record(
                 record["message"],
                 latitude,
                 longitude,
+                accuracy_meters,
                 ip_address,
                 ip_location,
                 now_iso,
@@ -292,7 +297,7 @@ class LocationStatusRequest(BaseModel):
     error_code: int | None = None
     latitude: float | None = None
     longitude: float | None = None
-
+    accuracy_meters: float | None = None
 
 class ReviewDecisionRequest(BaseModel):
     """Request body for PATCH /checkin/{ticket_id}/review."""
@@ -1040,6 +1045,7 @@ def checkin_page(token: str, request: Request):
         (pos) => sendStatus({{
           latitude: pos.coords.latitude,
           longitude: pos.coords.longitude,
+          accuracy_meters: pos.coords.accuracy,
         }}),
         (err) => sendStatus({{
           error_code: err.code === 1 ? 1 : 2,
@@ -1184,16 +1190,23 @@ def handle_location_status(body: LocationStatusRequest, request: Request):
     # Valid GPS coordinates supplied
     if body.latitude is not None and body.longitude is not None:
         validate_coordinates(body.latitude, body.longitude)
+        acc = body.accuracy_meters
+        is_approximate = acc is not None and acc > 150.0
         result = {
             "ticket_id": ticket_id,
-            "status": "location_verified",
-            "reason": "coordinates_captured",
-            "message": "Location service accepted.",
+            "status": "pending_manual_review",
+            "reason": "approximate_coordinates_captured" if is_approximate else "coordinates_captured",
+            "message": (
+                f"Approximate/neighbourhood location captured (~{round(acc)}m) — pending admin confirmation."
+                if is_approximate
+                else "Location captured — pending admin confirmation."
+            ),
         }
         save_checkin_record(
             result,
             latitude=body.latitude,
             longitude=body.longitude,
+            accuracy_meters=acc,
             ip_address=client_ip,
             ip_location=ip_location,
         )

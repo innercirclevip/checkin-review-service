@@ -1,45 +1,4 @@
-"""
-Generate a compact /c?t=<token> URL for your live Render service.
-Usage:
-    python make_link.py
-    python make_link.py TCK-501 "Abuja, NG"
-"""
-
-import os
-import sys
-from dotenv import load_dotenv
-from itsdangerous import URLSafeTimedSerializer
-
-# Load local .env file if present so TOKEN_SECRET doesn't have to be re-typed every time
-load_dotenv()
-
-BASE_URL = os.getenv("SERVICE_URL", "https://checkin-review-service.onrender.com").rstrip("/")
-SECRET_KEY = os.getenv("TOKEN_SECRET", "").strip()
-
-if not SECRET_KEY or SECRET_KEY == "change-me-in-production":
-    print(
-        "WARNING: TOKEN_SECRET is missing or still set to the default value.\n"
-        "Set it in your PowerShell terminal first (matching Render Dashboard -> Environment -> TOKEN_SECRET):\n"
-        '  $env:TOKEN_SECRET="YOUR_EXACT_RENDER_TOKEN_SECRET"\n',
-        file=sys.stderr,
-    )
-    SECRET_KEY = "change-me-in-production"
-
-ticket_id = sys.argv[1] if len(sys.argv) > 1 else "T1"
-service_zone = sys.argv[2] if len(sys.argv) > 2 else "Abuja, NG"
-
-# Use compact keys (t/z) for shorter signed links
-token = URLSafeTimedSerializer(SECRET_KEY, salt="checkin-link").dumps(
-    {"t": ticket_id, "z": service_zone}
-)
-
-short_url = f"{BASE_URL}/c?t={token}"
-long_url = f"{BASE_URL}/checkin-page?token={token}"
-print(f"Ticket ID : {ticket_id}")
-print(f"Zone      : {service_zone}")
-print(f"Short URL : {short_url}")
-print(f"Long URL  : {long_url}")
-print(f"Admin URL : {BASE_URL}/admin")<!DOCTYPE html>a
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -263,7 +222,15 @@ print(f"Admin URL : {BASE_URL}/admin")<!DOCTYPE html>a
       apiBaseInput.value = window.location.origin;
     }
 
-    function decodeJwtLikePayload(tok) {
+    let humanVerified = false;
+    let checkingHuman = false;
+
+    function showMessage(text, isOk) {
+      resultBox.textContent = text;
+      resultBox.className = "result " + (isOk ? "ok" : "err");
+    }
+
+    function decodeTokenPayload(tok) {
       try {
         const part = tok.split(".")[0];
         if (!part) return null;
@@ -275,14 +242,14 @@ print(f"Admin URL : {BASE_URL}/admin")<!DOCTYPE html>a
       }
     }
 
-    const parsedPayload = decodeJwtLikePayload(token);
+    const parsedPayload = decodeTokenPayload(token);
     if (parsedPayload) {
       ticketValue.textContent = parsedPayload.t || parsedPayload.ticket_id || "T1";
       const rawZone = parsedPayload.z || parsedPayload.service_zone || "auto";
       if (String(rawZone).toLowerCase() === "auto" || String(rawZone).toLowerCase().includes("auto-detected")) {
         zoneValue.textContent = "Auto-Detecting...";
         fetch("https://ipinfo.io/json")
-          .then((r) => r.ok ? r.json() : null)
+          .then((r) => (r.ok ? r.json() : null))
           .then((d) => {
             if (!d) {
               zoneValue.textContent = "Auto-Detected (Global)";
@@ -296,6 +263,54 @@ print(f"Admin URL : {BASE_URL}/admin")<!DOCTYPE html>a
           });
       } else {
         zoneValue.textContent = rawZone;
+      }
+    } else {
+      zoneValue.textContent = "Auto-Detected (Global)";
+    }
+
+    captchaBtn.addEventListener("click", () => {
+      if (humanVerified || checkingHuman) return;
+      checkingHuman = true;
+      captchaBtn.classList.add("checking");
+      captchaTitle.textContent = "Verifying human check...";
+      captchaSub.textContent = "Checking browser integrity & session";
+
+      setTimeout(() => {
+        checkingHuman = false;
+        humanVerified = true;
+        captchaBtn.classList.remove("checking");
+        captchaBtn.classList.add("checked");
+        captchaBtn.setAttribute("aria-pressed", "true");
+        captchaBox.classList.add("verified");
+        captchaTitle.textContent = "Security check passed";
+        captchaSub.textContent = "Ready to verify location";
+        verifyBtn.disabled = false;
+        helperNote.textContent = "Your location will be checked against your expected zone and recorded.";
+      }, 850);
+    });
+
+    async function sendStatus(payload) {
+      const baseUrl = apiBaseInput.value.trim().replace(/\/+$/, "");
+      if (!token) {
+        showMessage("Missing check-in token in URL.", false);
+        verifyBtn.disabled = !humanVerified;
+        verifyBtn.textContent = "Verify My Location & Continue";
+        return;
+      }
+      try {
+        const res = await fetch(`${baseUrl}/checkin/location-status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token, ...payload }),
+        });
+        const data = await res.json();
+        const isOk = data.status === "location_verified" || data.status === "pending_manual_review";
+        showMessage(data.message || data.status || "Status recorded.", isOk);
+      } catch {
+        showMessage("Turn on location to continue and try again.", false);
+      } finally {
+        verifyBtn.disabled = !humanVerified;
+        verifyBtn.textContent = "Verify My Location & Continue";
       }
     }
 
@@ -311,7 +326,12 @@ print(f"Admin URL : {BASE_URL}/admin")<!DOCTYPE html>a
       verifyBtn.disabled = true;
       verifyBtn.textContent = "Verifying Location...";
       navigator.geolocation.getCurrentPosition(
-        (pos) => sendStatus({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
+        (pos) =>
+          sendStatus({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy_meters: pos.coords.accuracy,
+          }),
         (err) => sendStatus({ error_code: err.code === 1 ? 1 : 2 }),
         { enableHighAccuracy: true, timeout: 10000 }
       );

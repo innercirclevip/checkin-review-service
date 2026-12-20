@@ -310,7 +310,15 @@
         if (locationMode === "gps") {
           const hasCoords = row.latitude !== null && row.longitude !== null;
           if (hasCoords) {
+            const acc = row.accuracy_meters !== null && row.accuracy_meters !== undefined
+              ? Number(row.accuracy_meters)
+              : null;
+            const accLabel = acc !== null
+              ? (acc <= 150 ? `Precise (~${Math.round(acc)}m)` : `Approximate / Neighbourhood (~${Math.round(acc)}m)`)
+              : "Accuracy unknown";
+            const accColor = acc !== null && acc <= 150 ? "#065f46" : "#92400e";
             locHtml = `<div class="mono">${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}</div>
+                       <div style="font-size:11px;font-weight:700;color:${accColor};margin:2px 0;">${escapeHtml(accLabel)}</div>
                        <a class="link" href="https://www.google.com/maps?q=${row.latitude},${row.longitude}" target="_blank" rel="noopener">Open in Maps &rarr;</a>`;
           }
         } else if (row.ip_address || row.ip_location) {
