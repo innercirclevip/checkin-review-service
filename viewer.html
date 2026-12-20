@@ -1,0 +1,321 @@
+"""
+Generate a compact /c?t=<token> URL for your live Render service.
+Usage:
+    python make_link.py
+    python make_link.py TCK-501 "Abuja, NG"
+"""
+
+import os
+import sys
+from dotenv import load_dotenv
+from itsdangerous import URLSafeTimedSerializer
+
+# Load local .env file if present so TOKEN_SECRET doesn't have to be re-typed every time
+load_dotenv()
+
+BASE_URL = os.getenv("SERVICE_URL", "https://checkin-review-service.onrender.com").rstrip("/")
+SECRET_KEY = os.getenv("TOKEN_SECRET", "").strip()
+
+if not SECRET_KEY or SECRET_KEY == "change-me-in-production":
+    print(
+        "WARNING: TOKEN_SECRET is missing or still set to the default value.\n"
+        "Set it in your PowerShell terminal first (matching Render Dashboard -> Environment -> TOKEN_SECRET):\n"
+        '  $env:TOKEN_SECRET="YOUR_EXACT_RENDER_TOKEN_SECRET"\n',
+        file=sys.stderr,
+    )
+    SECRET_KEY = "change-me-in-production"
+
+ticket_id = sys.argv[1] if len(sys.argv) > 1 else "T1"
+service_zone = sys.argv[2] if len(sys.argv) > 2 else "Abuja, NG"
+
+# Use compact keys (t/z) for shorter signed links
+token = URLSafeTimedSerializer(SECRET_KEY, salt="checkin-link").dumps(
+    {"t": ticket_id, "z": service_zone}
+)
+
+short_url = f"{BASE_URL}/c?t={token}"
+long_url = f"{BASE_URL}/checkin-page?token={token}"
+print(f"Ticket ID : {ticket_id}")
+print(f"Zone      : {service_zone}")
+print(f"Short URL : {short_url}")
+print(f"Long URL  : {long_url}")
+print(f"Admin URL : {BASE_URL}/admin")<!DOCTYPE html>a
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Security &amp; Location Check — Viewer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg-top: #0b1120;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafc;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --accent: #4f46e5;
+      --accent-hover: #4338ca;
+      --accent-soft: #eef2ff;
+      --ok-bg: #ecfdf5;
+      --ok-ink: #065f46;
+      --ok-border: #a7f3d0;
+      --err-bg: #fef2f2;
+      --err-ink: #991b1b;
+      --err-border: #fecaca;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: linear-gradient(180deg, var(--bg-top) 0%, #1e293b 42%, #f1f5f9 42%, var(--surface-subtle) 100%);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .shell { width: 100%; max-width: 460px; }
+    .hero-banner { color: #f8fafc; padding: 0 4px 18px; }
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #a5b4fc;
+      background: rgba(79, 70, 229, 0.22);
+      border: 1px solid rgba(165, 180, 252, 0.28);
+      padding: 5px 11px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    .hero-title { font-size: 26px; line-height: 1.2; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 8px; }
+    .hero-sub { font-size: 14px; line-height: 1.5; color: #cbd5e1; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px;
+      box-shadow: 0 20px 45px rgba(15, 23, 42, 0.14);
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin-bottom: 18px;
+    }
+    .meta-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 3px; }
+    .meta-value { font-size: 13px; font-weight: 700; color: var(--ink); word-break: break-word; }
+    .captcha-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface-subtle);
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 18px;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+    .captcha-box.verified { border-color: var(--ok-border); background: var(--ok-bg); }
+    .captcha-left { display: flex; align-items: center; gap: 12px; }
+    .captcha-btn {
+      width: 28px;
+      height: 28px;
+      min-width: 28px;
+      border-radius: 7px;
+      border: 2px solid #94a3b8;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .captcha-btn.checking { border-color: var(--accent); background: var(--accent-soft); }
+    .captcha-btn.checked { border-color: #059669; background: #059669; }
+    .spinner {
+      width: 15px;
+      height: 15px;
+      border: 2px solid var(--accent);
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: none;
+    }
+    .captcha-btn.checking .spinner { display: block; }
+    .captcha-btn.checking .check-glyph { display: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .captcha-title { font-size: 13px; font-weight: 700; color: var(--ink); }
+    .captcha-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .shield-tag {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 5px 8px;
+      border-radius: 8px;
+      white-space: nowrap;
+    }
+    .primary-btn {
+      width: 100%;
+      padding: 15px 18px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #ffffff;
+      background: var(--accent);
+      border: none;
+      border-radius: 13px;
+      cursor: pointer;
+    }
+    .primary-btn:hover:not(:disabled) { background: var(--accent-hover); }
+    .primary-btn:disabled { background: #94a3b8; cursor: not-allowed; }
+    .helper-note { margin-top: 10px; font-size: 12px; color: var(--muted); text-align: center; line-height: 1.45; }
+    .result { margin-top: 16px; padding: 13px 14px; border-radius: 12px; font-size: 13px; font-weight: 500; line-height: 1.5; display: none; }
+    .result.ok { display: block; background: var(--ok-bg); color: var(--ok-ink); border: 1px solid var(--ok-border); }
+    .result.err { display: block; background: var(--err-bg); color: var(--err-ink); border: 1px solid var(--err-border); }
+    .api-row { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+    .api-row label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; }
+    .api-row input {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="hero-banner">
+      <div class="hero-eyebrow">Protected Check-In Gate</div>
+      <h1 class="hero-title">Verify Your Location &amp; Continue</h1>
+      <p class="hero-sub">Complete the security check below, then confirm your location for your assigned zone.</p>
+    </div>
+
+    <div class="card">
+      <div class="meta-grid">
+        <div>
+          <div class="meta-label">Ticket Reference</div>
+          <div id="ticketValue" class="meta-value">T1</div>
+        </div>
+        <div>
+          <div class="meta-label">Expected Zone</div>
+          <div id="zoneValue" class="meta-value">Auto-Detecting...</div>
+        </div>
+      </div>
+
+      <div id="captchaBox" class="captcha-box">
+        <div class="captcha-left">
+          <button id="captchaBtn" type="button" class="captcha-btn" aria-label="Complete human security check" aria-pressed="false">
+            <span class="spinner" aria-hidden="true"></span>
+            <span class="check-glyph" aria-hidden="true">&#10003;</span>
+          </button>
+          <div>
+            <div id="captchaTitle" class="captcha-title">I&apos;m not a robot</div>
+            <div id="captchaSub" class="captcha-sub">Tap box to run security verification</div>
+          </div>
+        </div>
+        <span class="shield-tag">Security Check</span>
+      </div>
+
+      <button id="verifyBtn" type="button" class="primary-btn" disabled>Verify My Location &amp; Continue</button>
+      <p id="helperNote" class="helper-note">Complete the security check above to enable location verification.</p>
+      <div id="resultBox" class="result"></div>
+
+      <div class="api-row">
+        <label for="apiBaseInput">Backend API Base URL</label>
+        <input id="apiBaseInput" type="text" value="https://checkin-review-service.onrender.com" />
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const captchaBox = document.getElementById("captchaBox");
+    const captchaBtn = document.getElementById("captchaBtn");
+    const captchaTitle = document.getElementById("captchaTitle");
+    const captchaSub = document.getElementById("captchaSub");
+    const verifyBtn = document.getElementById("verifyBtn");
+    const helperNote = document.getElementById("helperNote");
+    const resultBox = document.getElementById("resultBox");
+    const apiBaseInput = document.getElementById("apiBaseInput");
+    const ticketValue = document.getElementById("ticketValue");
+    const zoneValue = document.getElementById("zoneValue");
+
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("token") || params.get("t") || "";
+    const apiParam = params.get("api");
+    if (apiParam) {
+      apiBaseInput.value = apiParam;
+    } else if (window.location.protocol.startsWith("http") && !window.location.hostname.includes("github")) {
+      apiBaseInput.value = window.location.origin;
+    }
+
+    function decodeJwtLikePayload(tok) {
+      try {
+        const part = tok.split(".")[0];
+        if (!part) return null;
+        const normalized = part.replace(/-/g, "+").replace(/_/g, "/");
+        const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+        return JSON.parse(atob(padded));
+      } catch {
+        return null;
+      }
+    }
+
+    const parsedPayload = decodeJwtLikePayload(token);
+    if (parsedPayload) {
+      ticketValue.textContent = parsedPayload.t || parsedPayload.ticket_id || "T1";
+      const rawZone = parsedPayload.z || parsedPayload.service_zone || "auto";
+      if (String(rawZone).toLowerCase() === "auto" || String(rawZone).toLowerCase().includes("auto-detected")) {
+        zoneValue.textContent = "Auto-Detecting...";
+        fetch("https://ipinfo.io/json")
+          .then((r) => r.ok ? r.json() : null)
+          .then((d) => {
+            if (!d) {
+              zoneValue.textContent = "Auto-Detected (Global)";
+              return;
+            }
+            const parts = [d.city, d.region, d.country].filter(Boolean);
+            zoneValue.textContent = parts.length ? parts.join(", ") : "Auto-Detected (Global)";
+          })
+          .catch(() => {
+            zoneValue.textContent = "Auto-Detected (Global)";
+          });
+      } else {
+        zoneValue.textContent = rawZone;
+      }
+    }
+
+    verifyBtn.addEventListener("click", () => {
+      if (!humanVerified) {
+        showMessage("Please complete the robot security check first.", false);
+        return;
+      }
+      if (!navigator.geolocation) {
+        showMessage("Geolocation is not supported in this browser.", false);
+        return;
+      }
+      verifyBtn.disabled = true;
+      verifyBtn.textContent = "Verifying Location...";
+      navigator.geolocation.getCurrentPosition(
+        (pos) => sendStatus({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
+        (err) => sendStatus({ error_code: err.code === 1 ? 1 : 2 }),
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    });
+  </script>
+</body>
+</html>

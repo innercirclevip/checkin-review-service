@@ -14,6 +14,9 @@
       --border: #e2e8f0;
       --accent: #4f46e5;
       --accent-hover: #4338ca;
+      --ok: #059669;
+      --warn: #d97706;
+      --err: #dc2626;
     }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
@@ -22,7 +25,7 @@
       min-height: 100vh;
       padding: 24px 16px;
     }
-    .container { max-width: 1120px; margin: 0 auto; }
+    .container { max-width: 1200px; margin: 0 auto; }
     .header {
       display: flex;
       flex-wrap: wrap;
@@ -34,7 +37,7 @@
     .title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
     .subtitle { font-size: 13px; color: var(--muted); margin-top: 2px; }
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    select, button {
+    input, select, button {
       font-family: inherit;
       font-size: 13px;
       padding: 8px 12px;
@@ -43,14 +46,28 @@
       background: var(--surface);
       color: var(--ink);
     }
+    input[type="search"] { min-width: 190px; }
+    button { cursor: pointer; font-weight: 600; }
     button.primary {
       background: var(--accent);
       color: #ffffff;
       border-color: var(--accent);
-      font-weight: 600;
-      cursor: pointer;
     }
     button.primary:hover { background: var(--accent-hover); }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+    }
+    .stat-label { font-size: 11px; text-transform: uppercase; color: var(--muted); font-weight: 700; letter-spacing: 0.04em; }
+    .stat-value { font-size: 20px; font-weight: 700; margin-top: 4px; }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -60,18 +77,26 @@
     }
     .summary-bar {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       padding: 12px 16px;
       background: #f8fafc;
       border-bottom: 1px solid var(--border);
       font-size: 12px;
       color: var(--muted);
     }
+    .toast {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      min-height: 16px;
+    }
     .table-wrap { width: 100%; overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; min-width: 760px; }
+    table { width: 100%; border-collapse: collapse; min-width: 880px; }
     th, td {
-      padding: 12px 16px;
+      padding: 12px 14px;
       text-align: left;
       border-bottom: 1px solid var(--border);
       font-size: 13px;
@@ -102,8 +127,13 @@
     .badge.ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
     .badge.warn { background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
     .badge.err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
-    .map-link { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 12px; }
-    .map-link:hover { text-decoration: underline; }
+    .link { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 12px; }
+    .link:hover { text-decoration: underline; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .btn-sm { padding: 5px 8px; font-size: 11px; border-radius: 8px; }
+    .btn-ok { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+    .btn-warn { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+    .btn-err { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
     .empty { text-align: center; padding: 36px 16px; color: var(--muted); font-size: 13px; }
     .toggle-group {
       display: inline-flex;
@@ -120,12 +150,8 @@
       font-weight: 600;
       color: var(--muted);
       background: transparent;
-      cursor: pointer;
     }
-    .toggle-btn.active {
-      background: var(--accent);
-      color: #ffffff;
-    }
+    .toggle-btn.active { background: var(--accent); color: #ffffff; }
   </style>
 </head>
 <body>
@@ -133,13 +159,14 @@
     <div class="header">
       <div>
         <h1 class="title">Check-In Admin Dashboard</h1>
-        <p class="subtitle">Live view of all tickets, statuses, and captured GPS or Network/IP locations from SQLite.</p>
+        <p class="subtitle">Live view of tickets, GPS vs. Network/IP locations, and reviewer decisions.</p>
       </div>
       <div class="controls">
         <div class="toggle-group" role="group" aria-label="Location Source">
           <button id="modeGps" type="button" class="toggle-btn active">GPS (Exact)</button>
           <button id="modeIp" type="button" class="toggle-btn">Network / IP</button>
         </div>
+        <input id="searchInput" type="search" placeholder="Search ticket or IP..." aria-label="Search tickets" />
         <select id="statusFilter" aria-label="Filter by status">
           <option value="">All statuses</option>
           <option value="location_verified">location_verified</option>
@@ -153,9 +180,17 @@
       </div>
     </div>
 
+    <div class="stats">
+      <div class="stat"><div class="stat-label">Total Loaded</div><div id="statTotal" class="stat-value">0</div></div>
+      <div class="stat"><div class="stat-label">Verified / Approved</div><div id="statOk" class="stat-value">0</div></div>
+      <div class="stat"><div class="stat-label">Locked / Flagged</div><div id="statErr" class="stat-value">0</div></div>
+      <div class="stat"><div class="stat-label">Manual Review</div><div id="statWarn" class="stat-value">0</div></div>
+    </div>
+
     <div class="card">
       <div class="summary-bar">
         <span id="countLabel">Loading tickets...</span>
+        <span id="toast" class="toast"></span>
         <span id="updatedLabel"></span>
       </div>
       <div class="table-wrap">
@@ -165,12 +200,13 @@
               <th>Ticket ID</th>
               <th>Status</th>
               <th id="locColHeader">Coordinates (GPS)</th>
-              <th>Message / Note</th>
+              <th>Message / Reviewer Note</th>
               <th>Updated (UTC)</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody id="ticketsBody">
-            <tr><td colspan="5" class="empty">Loading records...</td></tr>
+            <tr><td colspan="6" class="empty">Loading records...</td></tr>
           </tbody>
         </table>
       </div>
@@ -179,16 +215,26 @@
 
   <script>
     const statusFilter = document.getElementById("statusFilter");
+    const searchInput = document.getElementById("searchInput");
     const refreshBtn = document.getElementById("refreshBtn");
     const ticketsBody = document.getElementById("ticketsBody");
     const countLabel = document.getElementById("countLabel");
     const updatedLabel = document.getElementById("updatedLabel");
+    const toast = document.getElementById("toast");
     const modeGpsBtn = document.getElementById("modeGps");
     const modeIpBtn = document.getElementById("modeIp");
     const locColHeader = document.getElementById("locColHeader");
 
     let locationMode = "gps";
     let lastItems = [];
+
+    function setToast(msg) {
+      toast.textContent = msg || "";
+      if (msg) {
+        clearTimeout(setToast._t);
+        setToast._t = setTimeout(() => { toast.textContent = ""; }, 3000);
+      }
+    }
 
     function badgeClass(status) {
       if (status === "location_verified" || status === "approved") return "ok";
@@ -204,39 +250,95 @@
         .replace(/"/g, "&quot;");
     }
 
+    function filteredItems() {
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q) return lastItems;
+      return lastItems.filter((r) =>
+        String(r.ticket_id || "").toLowerCase().includes(q) ||
+        String(r.ip_address || "").toLowerCase().includes(q) ||
+        String(r.ip_location || "").toLowerCase().includes(q) ||
+        String(r.message || "").toLowerCase().includes(q)
+      );
+    }
+
+    function updateStats(items) {
+      document.getElementById("statTotal").textContent = items.length;
+      document.getElementById("statOk").textContent = items.filter(r => r.status === "location_verified" || r.status === "approved").length;
+      document.getElementById("statErr").textContent = items.filter(r => ["location_prompt_declined", "location_service_off", "flagged"].includes(r.status)).length;
+      document.getElementById("statWarn").textContent = items.filter(r => !["location_verified", "approved", "location_prompt_declined", "location_service_off", "flagged"].includes(r.status)).length;
+    }
+
+    async function reviewTicket(ticketId, status) {
+      try {
+        const res = await fetch(`/checkin/${encodeURIComponent(ticketId)}/review`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status, reviewer_note: `Updated via admin (${status})` }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        setToast(`${ticketId} → ${status}`);
+        await loadTickets();
+      } catch (err) {
+        setToast(`Failed to update ${ticketId}`);
+      }
+    }
+
+    async function deleteTicket(ticketId) {
+      try {
+        const res = await fetch(`/checkin/${encodeURIComponent(ticketId)}`, { method: "DELETE" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        setToast(`Deleted ${ticketId}`);
+        await loadTickets();
+      } catch (err) {
+        setToast(`Failed to delete ${ticketId}`);
+      }
+    }
+
     function renderTickets() {
+      const items = filteredItems();
+      updateStats(items);
       locColHeader.textContent = locationMode === "gps" ? "Coordinates (GPS)" : "Network / IP Location";
-      if (lastItems.length === 0) {
-        ticketsBody.innerHTML = '<tr><td colspan="5" class="empty">No tickets found for this filter.</td></tr>';
+      countLabel.textContent = `Showing ${items.length} of ${lastItems.length} ticket(s)`;
+
+      if (items.length === 0) {
+        ticketsBody.innerHTML = '<tr><td colspan="6" class="empty">No tickets match the current filter.</td></tr>';
         return;
       }
 
-      ticketsBody.innerHTML = lastItems.map((row) => {
+      ticketsBody.innerHTML = items.map((row) => {
         let locHtml = `<span style="color:#94a3b8;">Not captured</span>`;
         if (locationMode === "gps") {
           const hasCoords = row.latitude !== null && row.longitude !== null;
           if (hasCoords) {
             locHtml = `<div class="mono">${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}</div>
-                       <a class="map-link" href="https://www.google.com/maps?q=${row.latitude},${row.longitude}" target="_blank" rel="noopener">Open in Maps &rarr;</a>`;
+                       <a class="link" href="https://www.google.com/maps?q=${row.latitude},${row.longitude}" target="_blank" rel="noopener">Open in Maps &rarr;</a>`;
           }
-        } else {
-          if (row.ip_address || row.ip_location) {
-            locHtml = `<div class="mono">${escapeHtml(row.ip_address || "Unknown IP")}</div>
-                       <div style="font-size:12px;color:#64748b;">${escapeHtml(row.ip_location || "Server/Network")}</div>`;
-          }
+        } else if (row.ip_address || row.ip_location) {
+          const ipHref = row.ip_address ? `https://ipinfo.io/${encodeURIComponent(row.ip_address)}` : "#";
+          locHtml = `<div class="mono">${escapeHtml(row.ip_address || "Unknown IP")}</div>
+                     <div style="font-size:12px;color:#334155;font-weight:600;">${escapeHtml(row.ip_location || "Server/Network")}</div>
+                     ${row.ip_address ? `<a class="link" href="${ipHref}" target="_blank" rel="noopener">IPinfo Lookup &rarr;</a>` : ""}`;
         }
 
         const noteHtml = row.reviewer_note
-          ? `<div><strong>Note:</strong> ${escapeHtml(row.reviewer_note)}</div>`
+          ? `<div><strong>Note:</strong> ${escapeHtml(row.reviewer_note)}</div><div style="color:#64748b;font-size:12px;">${escapeHtml(row.message)}</div>`
           : `<div>${escapeHtml(row.message)}</div>`;
 
+        const tid = escapeHtml(row.ticket_id);
         return `
           <tr>
-            <td class="mono" style="font-weight:700;">${escapeHtml(row.ticket_id)}</td>
+            <td class="mono" style="font-weight:700;">${tid}</td>
             <td><span class="badge ${badgeClass(row.status)}">${escapeHtml(row.status)}</span></td>
             <td>${locHtml}</td>
             <td>${noteHtml}</td>
             <td class="mono" style="color:#64748b;">${escapeHtml((row.updated_at || "").replace("T", " ").slice(0, 19))}</td>
+            <td>
+              <div class="actions">
+                <button type="button" class="btn-sm btn-ok" onclick="reviewTicket('${tid}','approved')">Approve</button>
+                <button type="button" class="btn-sm btn-err" onclick="reviewTicket('${tid}','flagged')">Flag</button>
+                <button type="button" class="btn-sm btn-warn" onclick="deleteTicket('${tid}')">Reset</button>
+              </div>
+            </td>
           </tr>
         `;
       }).join("");
@@ -249,12 +351,11 @@
         const res = await fetch(url);
         const data = await res.json();
         lastItems = data.items || [];
-        countLabel.textContent = `Showing ${lastItems.length} ticket(s)`;
         updatedLabel.textContent = `Refreshed: ${new Date().toLocaleTimeString()}`;
         renderTickets();
       } catch (err) {
         countLabel.textContent = "Failed to load tickets";
-        ticketsBody.innerHTML = '<tr><td colspan="5" class="empty">Could not reach /checkins. Make sure Uvicorn is running.</td></tr>';
+        ticketsBody.innerHTML = '<tr><td colspan="6" class="empty">Could not reach /checkins. Make sure Uvicorn/Render is running.</td></tr>';
       }
     }
 
@@ -273,8 +374,16 @@
     });
 
     statusFilter.addEventListener("change", loadTickets);
+    searchInput.addEventListener("input", renderTickets);
     refreshBtn.addEventListener("click", loadTickets);
     loadTickets();
+
+    // Poll every 5 seconds while visible so accepted locations appear automatically
+    setInterval(() => {
+      if (!document.hidden) {
+        loadTickets();
+      }
+    }, 5000);
   </script>
 </body>
 </html>

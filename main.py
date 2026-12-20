@@ -15,6 +15,8 @@ Endpoints:
 
 import os
 import sqlite3
+import urllib.request
+import json
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -48,6 +50,80 @@ MIN_LATITUDE = -90.0
 MAX_LATITUDE = 90.0
 MIN_LONGITUDE = -180.0
 MAX_LONGITUDE = 180.0
+
+# Lightweight in-memory cache for IP lookup responses (ip -> dict)
+_IP_GEO_CACHE: dict[str, dict] = {}
+
+
+def lookup_ip_geolocation(ip_address: str) -> dict:
+    """Resolve City, Region/State, Country, ISP/Org, and approximate Lat/Lon for a public IP."""
+    cleaned = (ip_address or "").strip()
+    if not cleaned or cleaned in {"unknown", "127.0.0.1", "::1"} or cleaned.startswith(("10.", "192.168.", "172.")):
+        return {
+            "ip": cleaned or "unknown",
+            "city": None,
+            "region": None,
+            "country": None,
+            "org": None,
+            "loc": None,
+            "summary": "Local / Private Network",
+        }
+
+    if cleaned in _IP_GEO_CACHE:
+        return _IP_GEO_CACHE[cleaned]
+
+    info = {
+        "ip": cleaned,
+        "city": None,
+        "region": None,
+        "country": None,
+        "org": None,
+        "loc": None,
+        "summary": f"Network IP ({cleaned})",
+    }
+
+    # 1. Try ipinfo.io (matches the JSON fields shown in your terminal)
+    try:
+        token = os.getenv("IPINFO_TOKEN", "").strip()
+        url = f"https://ipinfo.io/{cleaned}/json" + (f"?token={token}" if token else "")
+        req = urllib.request.Request(url, headers={"User-Agent": "CheckInReviewService/1.0"})
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        info.update({
+            "city": data.get("city"),
+            "region": data.get("region"),
+            "country": data.get("country"),
+            "org": data.get("org"),
+            "loc": data.get("loc"),
+        })
+    except Exception:
+        # 2. Fallback to ip-api.com if ipinfo is rate-limited or unreachable
+        try:
+            url = f"http://ip-api.com/json/{cleaned}?fields=status,countryCode,regionName,city,isp,lat,lon"
+            req = urllib.request.Request(url, headers={"User-Agent": "CheckInReviewService/1.0"})
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if data.get("status") == "success":
+                lat, lon = data.get("lat"), data.get("lon")
+                loc_str = f"{lat},{lon}" if lat is not None and lon is not None else None
+                info.update({
+                    "city": data.get("city"),
+                    "region": data.get("regionName"),
+                    "country": data.get("countryCode"),
+                    "org": data.get("isp"),
+                    "loc": loc_str,
+                })
+        except Exception:
+            pass
+
+    parts = [p for p in (info.get("city"), info.get("region"), info.get("country")) if p]
+    if info.get("org"):
+        parts.append(info["org"])
+    if parts:
+        info["summary"] = " · ".join(parts)
+
+    _IP_GEO_CACHE[cleaned] = info
+    return info
 
 
 def get_db_connection() -> sqlite3.Connection:
@@ -237,7 +313,7 @@ def decode_token(token: str) -> dict:
 def extract_token_fields(payload: dict) -> tuple[str, str]:
     """Support both full keys (ticket_id/service_zone) and compact keys (t/z)."""
     ticket_id = payload.get("ticket_id") or payload.get("t")
-    service_zone = payload.get("service_zone") or payload.get("z") or "Unknown Zone"
+    service_zone = payload.get("service_zone") or payload.get("z") or "auto"
     if not ticket_id:
         raise HTTPException(status_code=400, detail="Token missing ticket reference")
     return ticket_id, service_zone
@@ -511,7 +587,7 @@ def admin_dashboard():
         } else {
           if (row.ip_address || row.ip_location) {
             locHtml = `<div class="mono">${escapeHtml(row.ip_address || "Unknown IP")}</div>
-                       <div style="font-size:12px;color:#64748b;">${escapeHtml(row.ip_location || "Server/Network")}</div>`;
+                       <div style="font-size:12px;color:#334155;font-weight:600;">${escapeHtml(row.ip_location || "Server/Network")}</div>`;
           }
         }
 
@@ -577,10 +653,23 @@ def short_checkin_page(t: str):
 
 
 @app.get("/checkin-page", response_class=HTMLResponse)
-def checkin_page(token: str):
+def checkin_page(token: str, request: Request):
     """Serve a modern security-check page that verifies human intent and requests GPS consent."""
     payload = decode_token(token)
     ticket_id, service_zone = extract_token_fields(payload)
+
+    # Auto-detect zone from the visitor's IP when token uses "auto" or "Global / Auto-Detected"
+    display_zone = service_zone
+    if service_zone.lower() in {"auto", "global / auto-detected", "global"}:
+        forwarded_for = request.headers.get("x-forwarded-for")
+        client_ip = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for
+            else (request.client.host if request.client else "unknown")
+        )
+        geo = lookup_ip_geolocation(client_ip)
+        parts = [p for p in (geo.get("city"), geo.get("region"), geo.get("country")) if p]
+        display_zone = ", ".join(parts) if parts else "Auto-Detected (Global)"
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -844,7 +933,7 @@ def checkin_page(token: str):
         </div>
         <div>
           <div class="meta-label">Expected Zone</div>
-          <div class="meta-value">{service_zone}</div>
+          <div class="meta-value">{display_zone}</div>
         </div>
       </div>
 
@@ -872,7 +961,7 @@ def checkin_page(token: str):
         Verify My Location &amp; Continue
       </button>
       <p id="helperNote" class="helper-note">
-        Complete the security check above to enable location verification for <strong>{service_zone}</strong>.
+        Complete the security check above to enable location verification for <strong>{display_zone}</strong>.
       </p>
       <div id="resultBox" class="result"></div>
     </div>
@@ -926,10 +1015,6 @@ def checkin_page(token: str):
           body: JSON.stringify({{ token, ...payload }}),
         }});
         const data = await res.json();
-        if (!res.ok) {{
-          showMessage(data.detail || "Turn on location to continue and try again.", false);
-          return;
-        }}
         const isVerified = data.status === "location_verified";
         showMessage(data.message || data.status, isVerified);
       }} catch (err) {{
@@ -1060,7 +1145,10 @@ def handle_location_status(body: LocationStatusRequest, request: Request):
         if forwarded_for
         else (request.client.host if request.client else "unknown")
     )
-    ip_location = f"Network IP ({client_ip})" if client_ip != "unknown" else "Unknown network"
+    geo = lookup_ip_geolocation(client_ip)
+    ip_location = geo["summary"]
+    if geo.get("loc"):
+        ip_location = f"{ip_location} ({geo['loc']})"
 
     # Prevent overwriting a ticket that was locked after a location failure
     if existing and existing["status"] in LOCKED_STATUSES:
